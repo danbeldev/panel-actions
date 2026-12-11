@@ -32,7 +32,10 @@ jobs:
 | `dockerfile` | необязательно, по умолчанию `<context>/Dockerfile` |
 | `build-args` | необязательно; `VERSION` передаётся всегда |
 
-Другие входы: `compose` (по умолчанию `deploy/compose.yml`), `registry`.
+Другие входы: `compose` (по умолчанию `deploy/compose.yml`), `fields`, `registry`.
+
+Переменные продукта описываются в `deploy/fields.json` и заводятся в панели при выпуске версии;
+формат — в [инструкции](https://projects.alspio.com/docs.md). Без этого файла шаг пропускается.
 
 ## Выпуск
 

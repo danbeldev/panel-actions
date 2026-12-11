@@ -13,6 +13,10 @@ on:
       compose:
         type: string
         default: deploy/compose.yml
+      fields:
+        description: Файл с переменными продукта; если его нет, шаг пропускается.
+        type: string
+        default: deploy/fields.json
       registry:
         type: string
         default: projects.alspio.com
@@ -125,6 +129,43 @@ jobs:
           sys.exit(1 if errors else 0)
           PY
 
+      - name: Проверка переменных
+        env:
+          FIELDS: ${{ inputs.fields }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, sys
+
+          path = os.environ["FIELDS"]
+          if not os.path.isfile(path):
+              sys.exit(0)
+          types = {"STRING", "TEXT", "INTEGER", "DECIMAL", "BOOLEAN", "DATE", "SELECT", "FILE", "IMAGE"}
+          errors, seen = [], set()
+          try:
+              fields = json.load(open(path, encoding="utf-8"))["fields"]
+              assert isinstance(fields, list)
+          except Exception:
+              sys.exit(f'::error file={path}::нужен JSON вида {{"fields": [...]}}')
+          for field in fields:
+              key = str(field.get("key", ""))
+              if not re.fullmatch(r"[a-z][a-z0-9_]{0,62}", key):
+                  errors.append(f"плохой key: {key!r}")
+              if key in seen:
+                  errors.append(f"{key}: объявлен дважды")
+              seen.add(key)
+              if field.get("type") not in types:
+                  errors.append(f"{key}: неизвестный type {field.get('type')!r}")
+              if not str(field.get("label") or "").strip():
+                  errors.append(f"{key}: нет label")
+              if field.get("type") == "SELECT" and not field.get("options"):
+                  errors.append(f"{key}: для SELECT нужны options")
+              if field.get("type") in ("FILE", "IMAGE") and field.get("default") is not None:
+                  errors.append(f"{key}: у файлов default только null")
+          for error in errors:
+              print(f"::error file={path}::{error}")
+          sys.exit(1 if errors else 0)
+          PY
+
   build:
     needs: check
     runs-on: ubuntu-latest
@@ -196,6 +237,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      # До версии: чтобы она появилась уже со своими переменными.
+      - name: Объявить переменные
+        env:
+          FIELDS: ${{ inputs.fields }}
+          REGISTRY: ${{ inputs.registry }}
+          KEY: ${{ secrets.PANEL_PUBLISH_KEY }}
+        run: |
+          [ -f "$FIELDS" ] || { echo "Файла $FIELDS нет, переменные не объявляются"; exit 0; }
+          code=$(curl -sS -o /tmp/fields-answer -w '%{http_code}' -X PUT "https://$REGISTRY/api/service/v1/fields" \
+            -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" --data-binary @"$FIELDS")
+          if [ "$code" != 200 ]; then
+            echo "::error::Панель не приняла переменные ($code): $(cat /tmp/fields-answer)"; exit 1
+          fi
+          echo "Переменные: $(cat /tmp/fields-answer)" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Опубликовать версию
         env:

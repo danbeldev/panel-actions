@@ -1,0 +1,6 @@
+{
+  "fields": [
+    { "key": "greeting", "type": "STRING", "label": "Приветствие", "default": "hello" },
+    { "key": "theme", "type": "SELECT", "label": "Оформление", "options": ["light", "dark"], "default": "light" }
+  ]
+}

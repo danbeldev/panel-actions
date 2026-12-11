@@ -12,6 +12,7 @@ jobs:
     with:
       images: '[{"name": "hello-web", "context": "./examples/hello/web"}]'
       compose: examples/hello/deploy/compose.yml
+      fields: examples/hello/deploy/fields.json
 
   # Плохой compose должен отклоняться: правила берутся прямо из общего workflow.
   rules:
