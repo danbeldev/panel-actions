@@ -139,7 +139,7 @@ jobs:
           path = os.environ["FIELDS"]
           if not os.path.isfile(path):
               sys.exit(0)
-          types = {"STRING", "TEXT", "INTEGER", "DECIMAL", "BOOLEAN", "DATE", "SELECT", "FILE", "IMAGE"}
+          types = {"STRING", "TEXT", "INTEGER", "DECIMAL", "BOOLEAN", "DATE", "SELECT", "FILE", "IMAGE", "SECRET"}
           errors, seen = [], set()
           try:
               fields = json.load(open(path, encoding="utf-8"))["fields"]
@@ -159,8 +159,8 @@ jobs:
                   errors.append(f"{key}: нет label")
               if field.get("type") == "SELECT" and not field.get("options"):
                   errors.append(f"{key}: для SELECT нужны options")
-              if field.get("type") in ("FILE", "IMAGE") and field.get("default") is not None:
-                  errors.append(f"{key}: у файлов default только null")
+              if field.get("type") in ("FILE", "IMAGE", "SECRET") and field.get("default") is not None:
+                  errors.append(f"{key}: у файлов и секретов default только null")
           for error in errors:
               print(f"::error file={path}::{error}")
           sys.exit(1 if errors else 0)
