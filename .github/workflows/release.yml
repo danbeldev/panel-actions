@@ -71,6 +71,8 @@ jobs:
 
           path, registry = os.environ["COMPOSE"], os.environ["REGISTRY"]
           errors, warnings = [], []
+          # Собирается по частям: две фигурные скобки подряд GitHub принял бы за своё выражение.
+          placeholder = "$" + "{VERSION}"
           if not os.path.isfile(path):
               sys.exit(f"::error::Нет файла {path}")
           text = open(path, encoding="utf-8").read()
@@ -98,7 +100,7 @@ jobs:
               elif image.startswith(registry + "/"):
                   own = re.fullmatch(re.escape(registry) + r"/([a-z0-9._/-]+):\$\{VERSION\}", image)
                   if not own:
-                      errors.append(f"{name}: свой образ пишется как {registry}/имя:${{VERSION}}, а не {image}")
+                      errors.append(f"{name}: свой образ пишется как {registry}/имя:{placeholder}, а не {image}")
                   elif own.group(1) not in names:
                       errors.append(f"{name}: образ {own.group(1)} не указан в images workflow")
                   else:
