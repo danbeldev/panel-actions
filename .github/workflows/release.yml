@@ -1,0 +1,223 @@
+# Общий выпуск версии продукта для панели projects.alspio.com.
+# На теге vX.Y.Z: проверка compose -> сборка и загрузка образов -> публикация версии.
+# Без тега: только проверка и сборка, ничего не загружается.
+name: release
+
+on:
+  workflow_call:
+    inputs:
+      images:
+        description: 'JSON: [{"name": "sync-web", "context": "./web", "dockerfile": "...", "build-args": "A=1"}]'
+        type: string
+        required: true
+      compose:
+        type: string
+        default: deploy/compose.yml
+      registry:
+        type: string
+        default: projects.alspio.com
+    secrets:
+      REGISTRY_PASSWORD:
+        required: false
+      PANEL_PUBLISH_KEY:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      publish: ${{ steps.version.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Номер версии
+        id: version
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            version="${GITHUB_REF_NAME#v}"
+            if ! [[ "$version" =~ ^[0-9A-Za-z][0-9A-Za-z._-]{0,49}$ ]]; then
+              echo "::error::Тег $GITHUB_REF_NAME не годится в номер версии"; exit 1
+            fi
+            publish=true
+          else
+            version=0.0.0-check
+            publish=false
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+
+      - name: Секреты заданы
+        if: steps.version.outputs.publish == 'true'
+        env:
+          REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
+          PANEL_PUBLISH_KEY: ${{ secrets.PANEL_PUBLISH_KEY }}
+        run: |
+          [ -n "$REGISTRY_PASSWORD" ] || { echo "::error::Не задан секрет REGISTRY_PASSWORD"; exit 1; }
+          [ -n "$PANEL_PUBLISH_KEY" ] || { echo "::error::Не задан секрет PANEL_PUBLISH_KEY"; exit 1; }
+
+      - name: Проверка compose
+        env:
+          COMPOSE: ${{ inputs.compose }}
+          IMAGES: ${{ inputs.images }}
+          REGISTRY: ${{ inputs.registry }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, sys
+          import yaml
+
+          path, registry = os.environ["COMPOSE"], os.environ["REGISTRY"]
+          errors, warnings = [], []
+          if not os.path.isfile(path):
+              sys.exit(f"::error::Нет файла {path}")
+          text = open(path, encoding="utf-8").read()
+          if len(text) > 50000:
+              errors.append("compose длиннее 50000 символов")
+          doc = yaml.safe_load(text) or {}
+          services = doc.get("services") or {}
+          names = [image["name"] for image in json.loads(os.environ["IMAGES"])]
+
+          if "web" not in services:
+              errors.append("нет сервиса web: панель подключает домен именно к нему")
+
+          used = set()
+          for name, service in services.items():
+              for key in ("build", "ports", "container_name", "network_mode", "env_file", "extends"):
+                  if key in service:
+                      errors.append(f"{name}: нельзя использовать {key}")
+              for volume in service.get("volumes") or []:
+                  source = volume.get("source", "") if isinstance(volume, dict) else str(volume).split(":")[0]
+                  if source.startswith((".", "/", "~", "$")):
+                      errors.append(f"{name}: файлы с диска не подключить ({source}); положите их в образ или используйте именованный том")
+              image = str(service.get("image") or "")
+              if not image:
+                  errors.append(f"{name}: не указан image")
+              elif image.startswith(registry + "/"):
+                  own = re.fullmatch(re.escape(registry) + r"/([a-z0-9._/-]+):\$\{VERSION\}", image)
+                  if not own:
+                      errors.append(f"{name}: свой образ пишется как {registry}/имя:${{VERSION}}, а не {image}")
+                  elif own.group(1) not in names:
+                      errors.append(f"{name}: образ {own.group(1)} не указан в images workflow")
+                  else:
+                      used.add(own.group(1))
+              elif "@sha256:" not in image and (":" not in image.split("/")[-1] or image.endswith(":latest")):
+                  errors.append(f"{name}: укажите точную версию стороннего образа, а не {image}")
+              for key, label in (("restart", "restart: unless-stopped"), ("mem_limit", "mem_limit"), ("healthcheck", "healthcheck")):
+                  if key not in service:
+                      warnings.append(f"{name}: нет {label}")
+
+          for name in names:
+              if name not in used:
+                  errors.append(f"образ {name} собирается, но не используется в compose")
+          for volume, options in (doc.get("volumes") or {}).items():
+              if options and ("name" in options or "external" in options):
+                  errors.append(f"том {volume}: без name и external")
+
+          for warning in warnings:
+              print(f"::warning file={path}::{warning}")
+          for error in errors:
+              print(f"::error file={path}::{error}")
+          sys.exit(1 if errors else 0)
+          PY
+
+  build:
+    needs: check
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        image: ${{ fromJSON(inputs.images) }}
+    name: build ${{ matrix.image.name }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+
+      # Сначала без загрузки: слишком большой слой иначе оборвётся по таймауту без понятной причины.
+      - uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.image.context }}
+          file: ${{ matrix.image.dockerfile || format('{0}/Dockerfile', matrix.image.context) }}
+          build-args: |
+            VERSION=${{ needs.check.outputs.version }}
+            ${{ matrix.image.build-args }}
+          platforms: linux/amd64
+          provenance: false
+          outputs: type=oci,dest=/tmp/image.tar
+          cache-from: type=gha,scope=${{ matrix.image.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image.name }}
+
+      - name: Размер слоёв
+        run: |
+          python3 - <<'PY'
+          import json, sys, tarfile
+
+          limit = 200 * 1024 * 1024
+          with tarfile.open("/tmp/image.tar") as archive:
+              def read(name):
+                  return json.load(archive.extractfile(name))
+              manifest = read("index.json")
+              while "manifests" in manifest:
+                  digest = manifest["manifests"][0]["digest"].split(":")[1]
+                  manifest = read(f"blobs/sha256/{digest}")
+          sizes = [layer["size"] for layer in manifest["layers"]]
+          print(f"слоёв {len(sizes)}, всего {sum(sizes) / 1048576:.0f} МБ, самый большой {max(sizes) / 1048576:.0f} МБ")
+          if max(sizes) > limit:
+              sys.exit("::error::Слой больше 200 МБ не загрузится в реестр: уменьшите базовый образ или разделите COPY")
+          PY
+
+      - uses: docker/login-action@v3
+        if: needs.check.outputs.publish == 'true'
+        with:
+          registry: ${{ inputs.registry }}
+          username: push
+          password: ${{ secrets.REGISTRY_PASSWORD }}
+
+      - uses: docker/build-push-action@v6
+        if: needs.check.outputs.publish == 'true'
+        with:
+          context: ${{ matrix.image.context }}
+          file: ${{ matrix.image.dockerfile || format('{0}/Dockerfile', matrix.image.context) }}
+          build-args: |
+            VERSION=${{ needs.check.outputs.version }}
+            ${{ matrix.image.build-args }}
+          platforms: linux/amd64
+          provenance: false
+          push: true
+          tags: ${{ inputs.registry }}/${{ matrix.image.name }}:${{ needs.check.outputs.version }}
+          cache-from: type=gha,scope=${{ matrix.image.name }}
+
+  publish:
+    needs: [check, build]
+    if: needs.check.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Опубликовать версию
+        env:
+          COMPOSE: ${{ inputs.compose }}
+          REGISTRY: ${{ inputs.registry }}
+          VERSION: ${{ needs.check.outputs.version }}
+          KEY: ${{ secrets.PANEL_PUBLISH_KEY }}
+        run: |
+          # checkout превращает аннотированный тег в обычный, поэтому описание берём заново.
+          git fetch --quiet --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+          git for-each-ref "refs/tags/$GITHUB_REF_NAME" --format='%(contents)' > /tmp/notes
+          python3 - <<'PY' > /tmp/release.json
+          import json, os
+          print(json.dumps({
+              "version": os.environ["VERSION"],
+              "compose": open(os.environ["COMPOSE"], encoding="utf-8").read(),
+              "notes": open("/tmp/notes", encoding="utf-8").read().strip()[:4000],
+          }))
+          PY
+          code=$(curl -sS -o /tmp/answer -w '%{http_code}' -X POST "https://$REGISTRY/api/service/v1/releases" \
+            -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" --data @/tmp/release.json)
+          case "$code" in
+            201) echo "Версия $VERSION опубликована. Раскатить её можно на странице продукта." | tee -a "$GITHUB_STEP_SUMMARY" ;;
+            409) echo "::error::Версия $VERSION уже есть в панели: номера не переиспользуются, поставьте новый тег"; exit 1 ;;
+            401|403) echo "::error::Панель не приняла PANEL_PUBLISH_KEY"; exit 1 ;;
+            *) echo "::error::Панель ответила $code: $(cat /tmp/answer)"; exit 1 ;;
+          esac

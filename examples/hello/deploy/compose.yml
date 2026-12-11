@@ -1,0 +1,9 @@
+services:
+  web:
+    image: projects.alspio.com/hello-web:${VERSION}
+    restart: unless-stopped
+    mem_limit: 64m
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
+      interval: 10s
+      retries: 6

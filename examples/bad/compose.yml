@@ -1,0 +1,8 @@
+services:
+  api:
+    build: .
+    image: projects.alspio.com/x-api:latest
+    ports: ["80:80"]
+    volumes: ["./a:/b"]
+  db:
+    image: postgres

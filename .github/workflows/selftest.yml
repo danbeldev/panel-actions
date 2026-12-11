@@ -1,0 +1,37 @@
+# Проверяет общий workflow на примере: без тега, поэтому ничего не загружается и не публикуется.
+name: selftest
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  example:
+    uses: ./.github/workflows/release.yml
+    with:
+      images: '[{"name": "hello-web", "context": "./examples/hello/web"}]'
+      compose: examples/hello/deploy/compose.yml
+
+  # Плохой compose должен отклоняться: правила берутся прямо из общего workflow.
+  rules:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Нарушения находятся
+        env:
+          COMPOSE: examples/bad/compose.yml
+          REGISTRY: projects.alspio.com
+          IMAGES: '[{"name": "hello-web"}]'
+        run: |
+          python3 - <<'PY'
+          import subprocess, sys, yaml
+          steps = yaml.safe_load(open(".github/workflows/release.yml"))["jobs"]["check"]["steps"]
+          run = next(step["run"] for step in steps if step.get("name") == "Проверка compose")
+          script = run.split("<<'PY'\n")[1].rsplit("\nPY", 1)[0]
+          result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
+          print(result.stdout.replace("::error", "ошибка").replace("::warning", "замечание"))
+          expected = ["нет сервиса web", "build", "ports", "файлы с диска", "${VERSION}", "точную версию", "не используется"]
+          missing = [text for text in expected if text not in result.stdout]
+          sys.exit(f"не найдены нарушения: {missing}" if missing or result.returncode != 1 else 0)
+          PY
