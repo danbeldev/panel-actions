@@ -20,6 +20,12 @@ on:
       registry:
         type: string
         default: projects.alspio.com
+      mode:
+        description: >-
+          all — всё подряд. Чтобы собирать одновременно со своими тестами: один вызов с build (проверка,
+          сборка и загрузка образов), второй с publish и needs на тесты и сборку (только публикация версии).
+        type: string
+        default: all
     secrets:
       REGISTRY_PASSWORD:
         required: false
@@ -168,6 +174,7 @@ jobs:
 
   build:
     needs: check
+    if: inputs.mode != 'publish'
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -233,7 +240,10 @@ jobs:
 
   publish:
     needs: [check, build]
-    if: needs.check.outputs.publish == 'true'
+    # always(): в режиме publish сборка пропущена, и без этого пропустилась бы и публикация.
+    if: >-
+      always() && inputs.mode != 'build' && needs.check.result == 'success' && needs.check.outputs.publish == 'true' &&
+      (needs.build.result == 'success' || (inputs.mode == 'publish' && needs.build.result == 'skipped'))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
